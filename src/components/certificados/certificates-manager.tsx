@@ -11,7 +11,7 @@ import { CERT_TEMPLATES, coupleLabel, downloadCertificatesPdf, tidyName } from '
 import { formatDate } from '@/lib/utils'
 
 interface Campaign { id: string; title: string; template: string; token: string; active: boolean; created_at: string }
-interface Cert { id: string; campaign_id: string; name1: string; name2: string | null; created_at: string }
+interface Cert { id: string; campaign_id: string; name1: string; name2: string | null; created_at: string; printed_at?: string | null }
 
 interface Props {
   churchId: string
@@ -33,12 +33,27 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
   const [editing, setEditing] = useState<{ id: string; name1: string; name2: string } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Conferência de impressão: "Para imprimir" x "Já impressos"
+  const [tab, setTab] = useState<'pendentes' | 'impressos'>('pendentes')
+  const [q, setQ] = useState('')
+  const [printed, setPrinted] = useState<Record<string, string | null>>(() =>
+    Object.fromEntries(certificates.map(c => [c.id, c.printed_at ?? null])))
+  const [undo, setUndo] = useState<{ ids: string[]; label: string } | null>(null)
+  const [lastDownload, setLastDownload] = useState<string[] | null>(null)
+  useEffect(() => {
+    setPrinted(Object.fromEntries(certificates.map(c => [c.id, c.printed_at ?? null])))
+  }, [certificates])
 
   useEffect(() => { setOrigin(window.location.origin) }, [])
   useEffect(() => { if (!campaigns.find(c => c.id === campaignId)) setCampaignId(campaigns[0]?.id || '') }, [campaigns, campaignId])
 
   const campaign = campaigns.find(c => c.id === campaignId)
-  const list = useMemo(() => certificates.filter(c => c.campaign_id === campaignId), [certificates, campaignId])
+  const all = useMemo(() => certificates.filter(c => c.campaign_id === campaignId), [certificates, campaignId])
+  const pendentes = all.filter(c => !printed[c.id])
+  const impressos = all.filter(c => !!printed[c.id])
+  const term = q.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const list = (tab === 'pendentes' ? pendentes : impressos)
+    .filter(c => !term || coupleLabel(c.name1, c.name2).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(term))
   const link = campaign ? `${origin}/certificado/${campaign.token}` : ''
 
   async function createCampaign() {
@@ -78,8 +93,31 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
         name,
         (done, total) => setProgress({ done, total }),
       )
+      // Baixou os que faltavam? Depois de imprimir, dá para marcar todos de uma vez
+      const pend = items.filter(c => !printed[c.id]).map(c => c.id)
+      setLastDownload(pend.length > 1 ? pend : null)
     } finally {
       setProgress(null)
+    }
+  }
+
+  /** Marca (ou desmarca) como impresso. Some da lista na hora; dá para desfazer. */
+  async function setPrintedFor(ids: string[], value: boolean, label: string) {
+    if (ids.length === 0) return
+    const stamp = value ? new Date().toISOString() : null
+    const before = Object.fromEntries(ids.map(id => [id, printed[id] ?? null]))
+    setPrinted(p => ({ ...p, ...Object.fromEntries(ids.map(id => [id, stamp])) }))
+    setSelected(prev => { const n = new Set(prev); ids.forEach(id => n.delete(id)); return n })
+    setUndo(value ? { ids, label } : null)
+    setError(null)
+    const supabase = createClient()
+    const { error: e } = await supabase.from('certificates').update({ printed_at: stamp }).in('id', ids)
+    if (e) {
+      setPrinted(p => ({ ...p, ...before }))
+      setUndo(null)
+      setError(/printed_at/.test(e.message)
+        ? 'A conferência de impressão ainda não está ativada no banco: rode o SQL dos certificados impressos no Supabase.'
+        : 'Erro ao salvar: ' + e.message)
     }
   }
 
@@ -108,6 +146,7 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
   }
 
   const allSelected = list.length > 0 && list.every(c => selected.has(c.id))
+  const isPend = tab === 'pendentes'
   const selectedItems = list.filter(c => selected.has(c.id))
   const waMsg = `Olá! 🙌 Para o seu certificado do *${campaign?.title || 'Treinamento'}*, escreva o primeiro nome de vocês dois neste link:\n\n${link}`
   const btn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold'
@@ -166,24 +205,70 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
       {/* Lista + downloads */}
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="flex items-center justify-between gap-3 flex-wrap p-4 border-b border-slate-100">
-          <p className="text-sm font-bold text-slate-900">Certificados recebidos ({list.length})</p>
+          <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+            <button onClick={() => { setTab('pendentes'); setSelected(new Set()) }}
+              className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${isPend ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-500'}`}>
+              🖨️ Para imprimir ({pendentes.length})
+            </button>
+            <button onClick={() => { setTab('impressos'); setSelected(new Set()) }}
+              className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${!isPend ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}>
+              ✅ Já impressos ({impressos.length})
+            </button>
+          </div>
           <div className="flex flex-wrap gap-2">
+            {selectedItems.length > 0 && (
+              <button onClick={() => setPrintedFor(selectedItems.map(c => c.id), isPend, `${selectedItems.length} certificados`)}
+                className={`${btn} ${isPend ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'border border-slate-200 bg-white text-slate-700'}`}>
+                <Check className="h-4 w-4" /> {isPend ? `Marcar ${selectedItems.length} como impressos` : `Voltar ${selectedItems.length} para imprimir`}
+              </button>
+            )}
             {selectedItems.length > 0 && (
               <button onClick={() => download(selectedItems, `certificados-selecionados-${slug(campaign.title)}.pdf`)} disabled={!!progress}
                 className={`${btn} border border-blue-200 bg-white text-blue-900 hover:bg-blue-50 disabled:opacity-60`}>
                 <Download className="h-4 w-4" /> Baixar selecionados ({selectedItems.length})
               </button>
             )}
-            <button onClick={() => download(list, `certificados-${slug(campaign.title)}.pdf`)} disabled={!!progress || list.length === 0}
+            <button onClick={() => download(list, `certificados-${isPend ? 'para-imprimir' : 'impressos'}-${slug(campaign.title)}.pdf`)} disabled={!!progress || list.length === 0}
               className={`${btn} bg-blue-900 text-white hover:bg-blue-950 disabled:opacity-50`}>
               {progress ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-              {progress ? `Gerando ${progress.done}/${progress.total}...` : `Baixar todos em PDF (${list.length})`}
+              {progress ? `Gerando ${progress.done}/${progress.total}...` : isPend ? `Baixar os que faltam (${list.length})` : `Baixar estes em PDF (${list.length})`}
             </button>
           </div>
         </div>
 
+        {/* Avisos: desfazer / marcar o que acabou de baixar */}
+        {(undo || (lastDownload && isPend)) && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-emerald-50 px-4 py-2 text-sm">
+            {undo ? (
+              <>
+                <span className="text-emerald-800">✓ <strong>{undo.label}</strong> foi para “Já impressos”.</span>
+                <button onClick={() => { setPrintedFor(undo.ids, false, ''); setUndo(null) }} className="font-semibold text-emerald-800 underline">Desfazer</button>
+              </>
+            ) : lastDownload && (
+              <>
+                <span className="text-slate-700">Imprimiu os {lastDownload.length} que baixou?</span>
+                <button onClick={() => { setPrintedFor(lastDownload, true, `${lastDownload.length} certificados`); setLastDownload(null) }}
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white">Marcar os {lastDownload.length} como impressos</button>
+                <button onClick={() => setLastDownload(null)} className="text-xs text-slate-500 underline">Agora não</button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Busca: achar o nome que está no papel */}
+        {all.length > 5 && (
+          <div className="px-4 pt-3">
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Procurar nome (para conferir com o papel na mão)"
+              className="w-full h-10 rounded-lg border border-slate-200 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-700" />
+          </div>
+        )}
+
         {list.length === 0 ? (
-          <p className="text-sm text-slate-400 text-center py-10">Ninguém preencheu ainda. Envie o link para os casais.</p>
+          <p className="text-sm text-slate-400 text-center py-10">
+            {all.length === 0 ? 'Ninguém preencheu ainda. Envie o link para os casais.'
+              : q ? 'Nenhum nome encontrado nesta aba.'
+              : isPend ? '🎉 Tudo impresso! Quem preencher depois aparece aqui.' : 'Nenhum certificado marcado como impresso ainda.'}
+          </p>
         ) : (
           <>
             <label className="flex items-center gap-2 px-4 py-2 text-xs text-slate-500 border-b border-slate-100 cursor-pointer">
@@ -193,7 +278,7 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
             </label>
             <div className="divide-y divide-slate-100">
               {list.map((c, i) => (
-                <div key={c.id} className="flex items-center gap-3 px-4 py-2.5">
+                <div key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
                   <input type="checkbox" checked={selected.has(c.id)} className="h-4 w-4 accent-blue-900 flex-shrink-0"
                     onChange={e => setSelected(prev => { const n = new Set(prev); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n })} />
                   <span className="w-7 text-xs text-slate-400 flex-shrink-0">{i + 1}.</span>
@@ -212,11 +297,26 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
                     </div>
                   ) : (
                     <>
-                      <div className="flex-1 min-w-0">
+                      <div className="flex-1 min-w-0 basis-[calc(100%-4.5rem)] sm:basis-0">
                         <p className="text-sm font-semibold text-slate-900 truncate">{coupleLabel(c.name1, c.name2)}</p>
-                        <p className="text-[11px] text-slate-400">Enviado em {formatDate(c.created_at)}</p>
+                        <p className="text-[11px] text-slate-400">
+                          Enviado em {formatDate(c.created_at)}
+                          {printed[c.id] && <span className="text-emerald-700"> · impresso em {formatDate(printed[c.id]!)}</span>}
+                        </p>
                       </div>
-                      <div className="flex items-center gap-1 flex-shrink-0">
+                      {/* No celular os botões vão para a linha de baixo, sem espremer o nome */}
+                      <div className="flex w-full items-center justify-end gap-1 pl-14 sm:w-auto sm:pl-0 flex-shrink-0">
+                        {isPend ? (
+                          <button onClick={() => setPrintedFor([c.id], true, coupleLabel(c.name1, c.name2))}
+                            className="mr-1 inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700">
+                            <Check className="h-3.5 w-3.5" /> Já imprimi
+                          </button>
+                        ) : (
+                          <button onClick={() => setPrintedFor([c.id], false, '')}
+                            className="mr-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                            Voltar para imprimir
+                          </button>
+                        )}
                         <button onClick={() => setPreview(c)} title="Ver certificado" className="p-2 text-slate-400 hover:text-blue-900"><Eye className="h-4 w-4" /></button>
                         <button onClick={() => download([c], `certificado-${slug(coupleLabel(c.name1, c.name2))}.pdf`)} disabled={!!progress}
                           title="Baixar PDF" className="p-2 text-slate-400 hover:text-blue-900"><Download className="h-4 w-4" /></button>

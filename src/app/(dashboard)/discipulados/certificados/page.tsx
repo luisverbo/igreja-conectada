@@ -18,7 +18,7 @@ export default async function CertificadosPage() {
       .eq('church_id', profile.church_id)
       .order('created_at', { ascending: false }),
     supabase.from('certificates')
-      .select('id, campaign_id, name1, name2, created_at')
+      .select('*')
       .eq('church_id', profile.church_id)
       .order('created_at', { ascending: true }),
   ])
