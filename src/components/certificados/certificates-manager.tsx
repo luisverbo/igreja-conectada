@@ -111,14 +111,20 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
     setUndo(value ? { ids, label } : null)
     setError(null)
     const supabase = createClient()
-    const { error: e } = await supabase.from('certificates').update({ printed_at: stamp }).in('id', ids)
-    if (e) {
+    // .select('id') devolve as linhas alteradas: se voltar vazio, o banco
+    // recusou em silêncio (permissão) — não pode fingir que deu certo
+    const { data: changed, error: e } = await supabase
+      .from('certificates').update({ printed_at: stamp }).in('id', ids).select('id')
+    if (e || !changed || changed.length === 0) {
       setPrinted(p => ({ ...p, ...before }))
       setUndo(null)
-      setError(/printed_at/.test(e.message)
-        ? 'A conferência de impressão ainda não está ativada no banco: rode o SQL dos certificados impressos no Supabase.'
-        : 'Erro ao salvar: ' + e.message)
+      setError(e && /printed_at|schema cache|column/i.test(e.message)
+        ? 'Não foi possível marcar: o banco ainda não tem a coluna “impresso”. Rode no Supabase o SQL dos certificados impressos (está na mensagem do sistema) e tente de novo.'
+        : e ? 'Não foi possível marcar: ' + e.message
+        : 'Não foi possível marcar: seu usuário não tem permissão para alterar certificados.')
+      return
     }
+    router.refresh()
   }
 
   async function saveEdit() {
@@ -236,6 +242,13 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
           </div>
         </div>
 
+        {error && (
+          <div className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700 flex items-start justify-between gap-3">
+            <span>⚠️ {error}</span>
+            <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600" aria-label="Fechar"><X className="h-4 w-4" /></button>
+          </div>
+        )}
+
         {/* Avisos: desfazer / marcar o que acabou de baixar */}
         {(undo || (lastDownload && isPend)) && (
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-emerald-50 px-4 py-2 text-sm">
@@ -333,7 +346,6 @@ export function CertificatesManager({ churchId, campaigns, certificates }: Props
             </div>
           </>
         )}
-        {error && <p className="text-sm text-red-600 px-4 pb-3">{error}</p>}
       </div>
 
       {/* Prévia */}
