@@ -89,6 +89,13 @@ export function GcaSignupForm({ gcaToken, churchToken, gcas = [], departments = 
     e.preventDefault()
     setError(null)
     if (picking && !gcaId) { setError('Escolha o seu GCA na lista.'); return }
+    // Sexo e data de nascimento são obrigatórios (alimentam o perfil da igreja no Dashboard)
+    if (!form.birth_date) { setError('Informe sua data de nascimento.'); return }
+    {
+      const year = Number(form.birth_date.slice(0, 4)), now = new Date().getFullYear()
+      if (!year || year < now - 110 || new Date(form.birth_date) > new Date()) { setError('Confira sua data de nascimento.'); return }
+    }
+    if (!form.gender) { setError('Informe o sexo.'); return }
     if (!form.nm) { setError('Responda se você já fez o curso de Novos Membros.'); return }
     if (!form.rhema) { setError('Responda se você é formado(a) no RHEMA.'); return }
     if (!serves) { setError('Responda se você serve em algum departamento da igreja.'); return }
@@ -203,13 +210,13 @@ export function GcaSignupForm({ gcaToken, churchToken, gcas = [], departments = 
           <input required type="tel" inputMode="tel" value={form.phone} onChange={e => set('phone', maskPhone(e.target.value))} placeholder="(21) 99999-9999" className={inputClass} autoComplete="tel" />
         </div>
         <div>
-          <label className={labelClass}>Data de nascimento</label>
-          <input type="date" value={form.birth_date} onChange={e => set('birth_date', e.target.value)} className={inputClass} />
+          <label className={labelClass}>Data de nascimento *</label>
+          <input type="date" required max={new Date().toISOString().slice(0, 10)} value={form.birth_date} onChange={e => set('birth_date', e.target.value)} className={inputClass} />
         </div>
       </div>
 
       <div>
-        <label className={labelClass}>Sexo</label>
+        <label className={labelClass}>Sexo *</label>
         <div className="grid grid-cols-2 gap-2">
           {[['M', 'Masculino'], ['F', 'Feminino']].map(([v, l]) => (
             <button type="button" key={v} onClick={() => set('gender', v)}

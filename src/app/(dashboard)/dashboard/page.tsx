@@ -58,13 +58,25 @@ async function getDashboardData(churchId: string) {
     ['36 a 45', 36, 45], ['46 a 59', 46, 59], ['60 ou mais', 60, 200],
   ]
   const people = profileRows || []
-  const ages = people.map(p => ageInYears(p.birth_date)).filter((a): a is number => a != null && a >= 0 && a < 120)
+  const validAge = (a: number | null): a is number => a != null && a >= 0 && a < 120
+  // faixas etárias de um grupo (todos, só homens, só mulheres)
+  const bandsOf = (group: typeof people) => {
+    const ages = group.map(p => ageInYears(p.birth_date)).filter(validAge)
+    return {
+      bands: BANDS.map(([label, min, max]) => ({ label, value: ages.filter(a => a >= min && a <= max).length })),
+      unknown: group.length - ages.length,
+    }
+  }
+  const all = bandsOf(people)
+  const men = people.filter(p => p.gender === 'M')
+  const women = people.filter(p => p.gender === 'F')
   const profile: PeopleProfile = {
-    men: people.filter(p => p.gender === 'M').length,
-    women: people.filter(p => p.gender === 'F').length,
-    genderUnknown: people.filter(p => p.gender !== 'M' && p.gender !== 'F').length,
-    ageBands: BANDS.map(([label, min, max]) => ({ label, value: ages.filter(a => a >= min && a <= max).length })),
-    ageUnknown: people.length - ages.length,
+    men: men.length,
+    women: women.length,
+    genderUnknown: people.length - men.length - women.length,
+    ageBands: all.bands,
+    ageUnknown: all.unknown,
+    byGender: { M: bandsOf(men), F: bandsOf(women) },
     kids: (kidRows || []).filter(isGcaChild).length,
   }
 
