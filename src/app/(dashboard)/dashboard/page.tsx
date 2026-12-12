@@ -1,4 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
+import { PeopleProfileCard, type PeopleProfile } from '@/components/dashboard/people-profile-card'
+import { ageInYears, isGcaChild } from '@/lib/gca'
 import { getSessionProfile } from '@/lib/get-profile'
 import { Header } from '@/components/layout/header'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,6 +25,8 @@ async function getDashboardData(churchId: string) {
     { count: needsCare },
     { data: recentJourney },
     { data: recentDecisions },
+    { data: profileRows },
+    { data: kidRows },
   ] = await Promise.all([
     supabase.from('people').select('*', { count: 'exact', head: true }).eq('church_id', churchId),
     supabase.from('people').select('*', { count: 'exact', head: true }).eq('church_id', churchId).eq('status', 'novo'),
@@ -43,9 +47,29 @@ async function getDashboardData(churchId: string) {
       .eq('people.church_id', churchId)
       .order('created_at', { ascending: false })
       .limit(5),
+    // Perfil (sexo e idade) de quem está ativo + crianças cadastradas pelos pais
+    supabase.from('people').select('gender, birth_date').eq('church_id', churchId).neq('status', 'inativo').limit(10000),
+    supabase.from('person_children').select('birth_date').eq('church_id', churchId).limit(10000),
   ])
 
+  // Homens x mulheres e faixas etárias
+  const BANDS: [string, number, number][] = [
+    ['Até 17 anos', 0, 17], ['18 a 25', 18, 25], ['26 a 35', 26, 35],
+    ['36 a 45', 36, 45], ['46 a 59', 46, 59], ['60 ou mais', 60, 200],
+  ]
+  const people = profileRows || []
+  const ages = people.map(p => ageInYears(p.birth_date)).filter((a): a is number => a != null && a >= 0 && a < 120)
+  const profile: PeopleProfile = {
+    men: people.filter(p => p.gender === 'M').length,
+    women: people.filter(p => p.gender === 'F').length,
+    genderUnknown: people.filter(p => p.gender !== 'M' && p.gender !== 'F').length,
+    ageBands: BANDS.map(([label, min, max]) => ({ label, value: ages.filter(a => a >= min && a <= max).length })),
+    ageUnknown: people.length - ages.length,
+    kids: (kidRows || []).filter(isGcaChild).length,
+  }
+
   return {
+    profile,
     stats: {
       totalPeople: totalPeople || 0,
       totalNew: totalNew || 0,
@@ -103,7 +127,7 @@ export default async function DashboardPage() {
     )
   }
 
-  const { stats, recentJourney, recentDecisions } = await getDashboardData(churchId)
+  const { stats, recentJourney, recentDecisions, profile: peopleProfile } = await getDashboardData(churchId)
 
   const firstName = (profile?.full_name || '').split(' ')[0]
   const today = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })
@@ -171,6 +195,9 @@ export default async function DashboardPage() {
             )
           })}
         </div>
+
+        {/* Homens x mulheres e idade */}
+        <PeopleProfileCard data={peopleProfile} />
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
           {/* Journey funnel */}
